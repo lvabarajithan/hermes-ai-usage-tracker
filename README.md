@@ -94,6 +94,9 @@ ai-usage-tracker/
 Endpoints: `GET /usage?profile=<name>&refresh=0|1`, `GET /profiles`, `GET /health`.
 Responses are cached in-process for 60s per profile; `refresh=1` bypasses.
 
+Google AI Ultra updates only when you press **Refresh**. Its Hermes plugin asks not to be polled.
+Between refreshes, the page and the chip show the last reading.
+
 ## Privacy
 
 - Read-only. Nothing is written except the plugin's own cache and the two UI prefs.

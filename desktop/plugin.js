@@ -145,7 +145,8 @@ function toneFor(remaining) {
 }
 
 function statusOf(provider) {
-  if (provider.quota?.available) return { variant: 'success', label: 'live quota' }
+  // On-demand readings date from the last Refresh, so they are not "live".
+  if (provider.quota?.available) return { variant: 'success', label: provider.quota.on_demand ? 'last reading' : 'live quota' }
   if (provider.quota?.unavailable_reason) return { variant: 'muted', label: 'no quota' }
   return { variant: 'muted', label: 'unavailable' }
 }
@@ -299,6 +300,9 @@ function ProviderCard({ provider, isHidden }) {
       windows.map((window, index) => jsx(QuotaBar, { window }, index)),
       !provider.quota?.available && provider.quota?.unavailable_reason
         ? jsx('div', { className: 'text-[0.6875rem] text-(--ui-text-quaternary)', children: provider.quota.unavailable_reason })
+        : null,
+      provider.quota?.on_demand && provider.quota.fetched_at
+        ? jsx('div', { className: 'text-[0.6875rem] text-(--ui-text-quaternary)', children: `as of ${fmtIst(provider.quota.fetched_at)} IST` })
         : null,
       details.map((detail, index) =>
         jsx('div', { className: 'text-[0.6875rem] text-(--ui-text-quaternary)', children: detail }, index)
