@@ -24,6 +24,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -41,6 +42,9 @@ _ACTIVITY_WINDOW_DAYS = 30
 
 _cache_lock = threading.Lock()
 _cache: dict[str, Any] = {}
+# Last explicit reading per (profile, provider), for providers that must not be polled.
+_on_demand_lock = threading.Lock()
+_on_demand_readings: dict[tuple[str, str], dict[str, Any]] = {}
 
 _FALLBACK_LABELS = {
     "nous": "Nous Portal",
@@ -49,6 +53,7 @@ _FALLBACK_LABELS = {
     "openai-codex": "ChatGPT or Codex Subscription",
     "copilot": "GitHub Copilot",
     "gemini": "Google AI Studio",
+    "google-ai-ultra": "Google AI Ultra plan",
     "zai": "Z.AI / GLM",
     "minimax": "MiniMax",
     "kimi-coding": "Kimi / Kimi Coding Plan",
@@ -64,6 +69,7 @@ _FALLBACK_LABELS = {
 _QUOTA_CAPABLE = frozenset({
     "anthropic", "openai-codex", "openrouter", "nous", "copilot",
     "opencode-go", "opencode-zen", "zai", "kimi-coding", "minimax", "deepseek",
+    "google-ai-ultra",
 })
 
 _ENV_HINTS = {
@@ -300,13 +306,16 @@ def _serialize_snapshot(snapshot: Any) -> dict[str, Any]:
             "reset_at": _iso(getattr(window, "reset_at", None)),
             "detail": getattr(window, "detail", None),
         })
+    details = [str(d) for d in (getattr(snapshot, "details", ()) or ())]
+    for model, share in getattr(snapshot, "model_shares", ()) or ():
+        details.append(f"{model}: {share:.1f}% of usage")
     return {
         "available": bool(getattr(snapshot, "available", False)),
         "source": str(getattr(snapshot, "source", "") or ""),
         "title": str(getattr(snapshot, "title", "") or "Account limits"),
         "plan": getattr(snapshot, "plan", None),
         "windows": windows,
-        "details": [str(d) for d in (getattr(snapshot, "details", ()) or ())],
+        "details": details,
         "unavailable_reason": getattr(snapshot, "unavailable_reason", None),
         "fetched_at": _iso(getattr(snapshot, "fetched_at", None)),
     }
@@ -318,6 +327,15 @@ def _probe_standard(provider: str) -> dict[str, Any]:
     snapshot = fetch_account_usage(provider)
     if snapshot is None:
         return _unavailable("No credentials for this provider in this profile.", source="usage_api")
+    return _serialize_snapshot(snapshot)
+
+
+def _probe_google_ai_ultra() -> dict[str, Any]:
+    from agent.account_usage import fetch_account_usage
+
+    snapshot = fetch_account_usage("google-ai-ultra")
+    if snapshot is None:  # a failed fetch, or a Hermes too old for the Google plugin's usage hook
+        return _unavailable("No usage returned. Sign in again, or update Hermes.", source="google")
     return _serialize_snapshot(snapshot)
 
 
@@ -613,7 +631,41 @@ _PROBES: dict[str, Callable[[], dict[str, Any]]] = {
     "kimi-coding": _probe_kimi,
     "minimax": _probe_minimax,
     "deepseek": _probe_deepseek,
+    "google-ai-ultra": _probe_google_ai_ultra,
 }
+
+
+def _is_on_demand(provider: str) -> bool:
+    """Whether the provider's plugin asks to be read only on an explicit user action."""
+    try:
+        from agent.account_usage import declared_account_usage_policy
+    except ImportError:  # Hermes without usage policies
+        return False
+    policy = declared_account_usage_policy(provider)
+    return bool(policy) and policy.get("fetch_mode") == "on_demand"
+
+
+def _reset_passed(quota: dict[str, Any]) -> bool:
+    now = datetime.now(timezone.utc)
+    return any(window["reset_at"] and datetime.fromisoformat(window["reset_at"]) <= now
+               for window in quota["windows"])
+
+
+def _read_quota(provider: str, profile_key: str, refresh: bool) -> dict[str, Any]:
+    """Probe ``provider``, or reuse its last reading when it is on-demand and this is a poll."""
+    if not _is_on_demand(provider):
+        return _PROBES[provider]()
+    key = (profile_key, provider)
+    with _on_demand_lock:
+        # A refresh drops the old reading first, so a failed probe cannot bring it back.
+        reading = _on_demand_readings.pop(key, None) if refresh else _on_demand_readings.get(key)
+    if refresh:
+        reading = _PROBES[provider]()
+        with _on_demand_lock:
+            _on_demand_readings[key] = reading
+    elif reading is None or _reset_passed(reading):
+        reading = _unavailable("Press Refresh to read this provider's usage.")
+    return {**reading, "on_demand": True}
 
 
 def _configured_providers() -> set[str]:
@@ -652,7 +704,7 @@ def _configured_providers() -> set[str]:
 # --------------------------------------------------------------------------
 
 
-def _build_payload(home: Optional[Path], profile_name: Optional[str]) -> dict[str, Any]:
+def _build_payload(home: Optional[Path], profile_name: Optional[str], refresh: bool = False) -> dict[str, Any]:
     started = time.time()
     labels = _provider_labels()
     active, last_seen = _run_in_home(home, _active_providers)
@@ -663,7 +715,7 @@ def _build_payload(home: Optional[Path], profile_name: Optional[str]) -> dict[st
     if targets:
         with ThreadPoolExecutor(max_workers=min(_MAX_WORKERS, len(targets))) as pool:
             futures = {
-                pool.submit(_run_in_home, home, _PROBES[pid]): pid
+                pool.submit(_run_in_home, home, partial(_read_quota, pid, profile_name or "", refresh)): pid
                 for pid in targets
             }
             for future in as_completed(futures):
@@ -728,7 +780,7 @@ def get_usage(
             payload["cached"] = True
             payload["cache_age_seconds"] = round(now - entry["at"], 1)
             return payload
-    payload = _build_payload(home, resolved)
+    payload = _build_payload(home, resolved, refresh)
     payload["cached"] = False
     payload["cache_age_seconds"] = 0.0
     with _cache_lock:

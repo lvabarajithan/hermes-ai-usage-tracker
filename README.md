@@ -20,6 +20,7 @@ Scope is deliberately narrow: **quota windows only** — provider, plan, window 
 | `kimi-coding` | `api.kimi.com/coding/v1/usages` |
 | `minimax` | `api.minimax.io/v1/api/openplatform/coding_plan/remains` |
 | `deepseek` | `api.deepseek.com/user/balance` |
+| `google-ai-ultra` | `generativelanguage.googleapis.com/v1alpha:getUsagePerUserQuota` (pooled monthly allowance + per-model shares) |
 
 Providers with no quota API are listed with an explicit reason instead of a fabricated
 bar. Absence-path providers (Grok/SuperGrok, Gemini Code Assist OAuth, Cursor, Kiro) need
@@ -92,6 +93,9 @@ ai-usage-tracker/
 
 Endpoints: `GET /usage?profile=<name>&refresh=0|1`, `GET /profiles`, `GET /health`.
 Responses are cached in-process for 60s per profile; `refresh=1` bypasses.
+
+Google AI Ultra updates only when you press **Refresh**. Its Hermes plugin asks not to be polled.
+Between refreshes, the page and the chip show the last reading.
 
 ## Privacy
 
