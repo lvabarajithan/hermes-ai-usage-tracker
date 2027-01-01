@@ -49,6 +49,7 @@ _FALLBACK_LABELS = {
     "openai-codex": "ChatGPT or Codex Subscription",
     "copilot": "GitHub Copilot",
     "gemini": "Google AI Studio",
+    "google-ai-ultra": "Google AI Ultra plan",
     "zai": "Z.AI / GLM",
     "minimax": "MiniMax",
     "kimi-coding": "Kimi / Kimi Coding Plan",
@@ -64,6 +65,7 @@ _FALLBACK_LABELS = {
 _QUOTA_CAPABLE = frozenset({
     "anthropic", "openai-codex", "openrouter", "nous", "copilot",
     "opencode-go", "opencode-zen", "zai", "kimi-coding", "minimax", "deepseek",
+    "google-ai-ultra",
 })
 
 _ENV_HINTS = {
@@ -300,13 +302,16 @@ def _serialize_snapshot(snapshot: Any) -> dict[str, Any]:
             "reset_at": _iso(getattr(window, "reset_at", None)),
             "detail": getattr(window, "detail", None),
         })
+    details = [str(d) for d in (getattr(snapshot, "details", ()) or ())]
+    for model, share in getattr(snapshot, "model_shares", ()) or ():
+        details.append(f"{model}: {share:.1f}% of usage")
     return {
         "available": bool(getattr(snapshot, "available", False)),
         "source": str(getattr(snapshot, "source", "") or ""),
         "title": str(getattr(snapshot, "title", "") or "Account limits"),
         "plan": getattr(snapshot, "plan", None),
         "windows": windows,
-        "details": [str(d) for d in (getattr(snapshot, "details", ()) or ())],
+        "details": details,
         "unavailable_reason": getattr(snapshot, "unavailable_reason", None),
         "fetched_at": _iso(getattr(snapshot, "fetched_at", None)),
     }
@@ -613,6 +618,7 @@ _PROBES: dict[str, Callable[[], dict[str, Any]]] = {
     "kimi-coding": _probe_kimi,
     "minimax": _probe_minimax,
     "deepseek": _probe_deepseek,
+    "google-ai-ultra": lambda: _probe_standard("google-ai-ultra"),
 }
 
 
